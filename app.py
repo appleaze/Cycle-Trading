@@ -5,6 +5,7 @@ import numpy as np
 from datetime import timedelta
 import plotly.graph_objects as go
 from plotly.subplots import make_subplots
+from confluence import score_dcl_confluence, FACTOR_LABELS
 
 st.set_page_config(page_title="Cycle Trading Visualizer & Analytics", layout="wide")
 
@@ -603,6 +604,25 @@ daily_cycles, weekly_cycles, major_cycles = run_all_cycle_analysis(
     df, reference_date, min_days, max_days, min_weeks, max_weeks,
     is_dynamic, macro_division, hard_crash_pct_val, macro_years
 )
+
+# Compute global avg DCL gains by regime (exclude ongoing — no final data yet)
+_completed_bull = [
+    c['max_gain_pct'] for c in daily_cycles
+    if c['low_date'] is not None and c.get('regime') == 'Bull' and not c.get('ongoing', False)
+]
+_completed_bear = [
+    c['max_gain_pct'] for c in daily_cycles
+    if c['low_date'] is not None and c.get('regime') == 'Bear' and not c.get('ongoing', False)
+]
+global_avg_gain_bull = float(np.mean(_completed_bull)) if _completed_bull else 0.0
+global_avg_gain_bear = float(np.mean(_completed_bear)) if _completed_bear else 0.0
+
+dcl_confluence = {
+    c['cycle_num']: score_dcl_confluence(
+        c, df, daily_cycles, global_avg_gain_bull, global_avg_gain_bear
+    )
+    for c in daily_cycles if c['low_date'] is not None
+}
 
 # Find latest active cycle lows and next expected windows
 latest_active_dcl = None
@@ -1244,6 +1264,83 @@ with tab2:
     st.markdown("Detailed stats for every Weekly Cycle (measured low-to-low):")
     weekly_log_df = make_detailed_log_df(weekly_cycles, "WCL")
     st.dataframe(weekly_log_df, width='stretch')
+
+# --- DCL Confluence Analysis ---
+_GRADE_COLORS = {'Strong': '#26a69a', 'Moderate': '#ff9800', 'Weak': '#ef5350'}
+
+st.subheader("DCL Confluence Analysis")
+
+if latest_active_dcl is not None:
+    _conf = dcl_confluence.get(latest_active_dcl['cycle_num'])
+    if _conf:
+        _grade_color = _GRADE_COLORS[_conf['grade']]
+        _tradeable_label = "TRADEABLE" if _conf['tradeable'] else "NOT TRADEABLE"
+        st.markdown(
+            f"""
+            <div style="background-color:{TV_BG}; border:1px solid {_grade_color};
+                        border-left:5px solid {_grade_color}; padding:16px;
+                        border-radius:6px; margin-bottom:12px;">
+                <h4 style="color:{_grade_color}; margin:0 0 8px 0;">
+                    Current DCL (Cycle #{latest_active_dcl['cycle_num']}) —
+                    {_conf['grade']} ({_conf['score']}/{_conf['max_score']}) — {_tradeable_label}
+                </h4>
+                <p style="color:#d1d4dc; margin:4px 0;">
+                    <b>Upside Target:</b> ${_conf['upside_target']:,.2f}
+                    (+{_conf['potential_gain_pct']:.1f}%) &nbsp;|&nbsp;
+                    <b>Downside Stop:</b> ${_conf['downside_stop']:,.2f}
+                    (-{_conf['potential_loss_pct']:.1f}%) &nbsp;|&nbsp;
+                    <b>R:R Ratio:</b> {_conf['risk_reward']:.1f}:1
+                </p>
+            </div>
+            """,
+            unsafe_allow_html=True,
+        )
+        _factor_cols = st.columns(4)
+        for _i, (_key, _label) in enumerate(FACTOR_LABELS.items()):
+            _met = _conf['factors'][_key]
+            _color = '#26a69a' if _met else '#ef5350'
+            _icon = '✓' if _met else '✗'
+            with _factor_cols[_i % 4]:
+                st.markdown(
+                    f'<span style="color:{_color}; font-size:13px;"><b>{_icon} {_label}</b></span>',
+                    unsafe_allow_html=True,
+                )
+else:
+    st.info("No active DCL detected — confluence analysis unavailable.")
+
+st.write("")
+
+_conf_rows = []
+for _c in sorted(
+    [c for c in daily_cycles if c['low_date'] is not None],
+    key=lambda x: x['low_date'],
+):
+    _conf = dcl_confluence.get(_c['cycle_num'])
+    if _conf is None:
+        continue
+    _conf_rows.append({
+        'Cycle #': f"DCL {_c['cycle_num']}",
+        'Low Date': _c['low_date'].strftime('%Y-%m-%d'),
+        'Regime': _c.get('regime', ''),
+        'Score': f"{_conf['score']}/{_conf['max_score']}",
+        'Grade': _conf['grade'],
+        'Tradeable': 'Yes' if _conf['tradeable'] else 'No',
+        'Upside Target': f"${_conf['upside_target']:,.2f}",
+        'Downside Stop': f"${_conf['downside_stop']:,.2f}",
+        'R:R': f"{_conf['risk_reward']:.1f}:1",
+        'RSI<40': '✓' if _conf['factors']['rsi_oversold'] else '✗',
+        'StochK<.25': '✓' if _conf['factors']['stoch_oversold'] else '✗',
+        'In Window': '✓' if _conf['factors']['in_window'] else '✗',
+        'Bull Macro': '✓' if _conf['factors']['bullish_macro'] else '✗',
+        'Vol Spike': '✓' if _conf['factors']['volume_spike'] else '✗',
+        'Right Trans': '✓' if _conf['factors']['right_translated'] else '✗',
+        'Not Inval': '✓' if _conf['factors']['not_invalidated'] else '✗',
+    })
+
+if _conf_rows:
+    st.dataframe(pd.DataFrame(_conf_rows), width='stretch')
+else:
+    st.warning("No historical DCLs to display.")
 
 st.markdown("""
 ### How the Strategy Engine Works:

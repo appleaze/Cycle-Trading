@@ -1,3 +1,15 @@
+import ssl
+try:
+    import certifi as _certifi
+    _orig_ssl_ctx = ssl.create_default_context
+    def _safe_ssl_ctx(purpose=ssl.Purpose.SERVER_AUTH, *, cafile=None, capath=None, cadata=None):
+        if cafile is None and capath is None and cadata is None:
+            cafile = _certifi.where()
+        return _orig_ssl_ctx(purpose=purpose, cafile=cafile, capath=capath, cadata=cadata)
+    ssl.create_default_context = _safe_ssl_ctx
+except Exception:
+    pass
+
 import streamlit as st
 import yfinance as yf
 import pandas as pd
